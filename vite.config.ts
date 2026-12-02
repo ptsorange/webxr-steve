@@ -2,6 +2,8 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import mkcert from 'vite-plugin-mkcert';
 import { FishAudioClient } from 'fish-audio';
 
+const DEFAULT_VOICE_ID = 'd738c70d206149e69f8e3b6fc8af9d96';
+
 function readJsonBody(req: NodeJS.ReadableStream): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Uint8Array[] = [];
@@ -18,7 +20,10 @@ function readJsonBody(req: NodeJS.ReadableStream): Promise<unknown> {
   });
 }
 
-function fishAudioApiPlugin(apiKey: string | undefined): Plugin {
+function fishAudioApiPlugin(
+  apiKey: string | undefined,
+  defaultVoiceId: string,
+): Plugin {
   return {
     name: 'fish-audio-api',
     configureServer(server) {
@@ -40,7 +45,10 @@ function fishAudioApiPlugin(apiKey: string | undefined): Plugin {
         }
 
         try {
-          const body = (await readJsonBody(req)) as { text?: unknown };
+          const body = (await readJsonBody(req)) as {
+            text?: unknown;
+            voiceId?: unknown;
+          };
           if (typeof body.text !== 'string' || !body.text.trim()) {
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');
@@ -48,8 +56,16 @@ function fishAudioApiPlugin(apiKey: string | undefined): Plugin {
             return;
           }
 
+          const referenceId =
+            typeof body.voiceId === 'string' && body.voiceId.trim()
+              ? body.voiceId.trim()
+              : defaultVoiceId;
+
           const audio = await fishAudio.textToSpeech.convert(
-            { text: body.text },
+            {
+              text: body.text,
+              reference_id: referenceId,
+            },
             's2.1-pro-free',
           );
           const arrayBuffer = await new Response(audio).arrayBuffer();
@@ -71,9 +87,11 @@ function fishAudioApiPlugin(apiKey: string | undefined): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const fishApiKey = env.FISH_API_KEY || process.env.FISH_API_KEY;
+  const defaultVoiceId =
+    env.FISH_VOICE_ID || process.env.FISH_VOICE_ID || DEFAULT_VOICE_ID;
 
   return {
-    plugins: [mkcert(), fishAudioApiPlugin(fishApiKey)],
+    plugins: [mkcert(), fishAudioApiPlugin(fishApiKey, defaultVoiceId)],
     server: {
       host: true,
     },

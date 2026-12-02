@@ -1,3 +1,5 @@
+import { setIsTalking } from "../talkingState";
+
 const audioCtx = new AudioContext();
 
 function playAudioBuffer(audioBuffer: AudioBuffer) {
@@ -8,6 +10,10 @@ function playAudioBuffer(audioBuffer: AudioBuffer) {
   const source = audioCtx.createBufferSource();
   source.buffer = audioBuffer;
   source.connect(audioCtx.destination);
+  source.onended=()=>{
+    setIsTalking(false);
+  }
+  setIsTalking(true);
   source.start();
 }
 

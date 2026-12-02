@@ -8,6 +8,8 @@ import { updateTalkAnimation } from './animations/talkAnimation';
 import { startRecording, stopRecording } from './assets/record';
 import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
 import { initModels, updateModels } from './modelManager';
+import { isTalking, setIsTalking } from './talkingState';
+export { isTalking } from './talkingState';
 
 let listening = false
 
@@ -43,7 +45,6 @@ document.body.appendChild(
 );
 
 // 話すアニメーションのオンオフボタンを画面に追加
-let isTalking = false;
 let talkWeight = 0;
 
 // ===== 手の骨(棒だけ表示。関節の球や点は出さない) =====
@@ -227,7 +228,7 @@ talkButton.type = 'button';
 talkButton.className = 'talk-toggle-btn';
 talkButton.textContent = '話す: OFF';
 talkButton.addEventListener('click', () => {
-  isTalking = !isTalking;
+  setIsTalking(!isTalking);
   talkButton.textContent = isTalking ? '話す: ON' : '話す: OFF';
   talkButton.classList.toggle('is-talking', isTalking);
 });

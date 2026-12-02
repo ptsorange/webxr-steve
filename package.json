@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.6.0",
+    "@ricky0123/vad-web": "^0.0.31",
     "fish-audio": "^0.3.0",
     "google-auth-library": "^11.3.4",
     "groq-sdk": "^1.6.0",
