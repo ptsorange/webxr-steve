@@ -1,6 +1,8 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import mkcert from 'vite-plugin-mkcert';
 import { FishAudioClient } from 'fish-audio';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 
 const DEFAULT_VOICE_ID = 'd738c70d206149e69f8e3b6fc8af9d96';
 
@@ -84,6 +86,55 @@ function fishAudioApiPlugin(
   };
 }
 
+/** src/models/config.json(モデルの配置)を読み書きする dev 用 API。 */
+function modelsConfigApiPlugin(): Plugin {
+  return {
+    name: 'models-config-api',
+    configureServer(server) {
+      const file = path.resolve(server.config.root, 'src/models/config.json');
+      const sendJson = (res: import('node:http').ServerResponse, status: number, body: unknown) => {
+        res.statusCode = status;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(body));
+      };
+
+      server.middlewares.use('/api/models/config', async (req, res) => {
+        try {
+          if (req.method === 'GET') {
+            const raw = await fs.readFile(file, 'utf8').catch(() => '{}');
+            sendJson(res, 200, raw.trim() ? JSON.parse(raw) : {});
+            return;
+          }
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+              sendJson(res, 400, { error: 'config must be an object' });
+              return;
+            }
+            const clean: Record<string, { x: number; z: number; rotY: number }> = {};
+            for (const [key, v] of Object.entries(body as Record<string, unknown>)) {
+              const p = v as { x?: unknown; z?: unknown; rotY?: unknown } | null;
+              if (
+                p &&
+                [p.x, p.z, p.rotY].every((n) => typeof n === 'number' && Number.isFinite(n))
+              ) {
+                clean[key] = { x: p.x as number, z: p.z as number, rotY: p.rotY as number };
+              }
+            }
+            await fs.writeFile(file, JSON.stringify(clean, null, 2) + '\n', 'utf8');
+            sendJson(res, 200, clean);
+            return;
+          }
+          sendJson(res, 405, { error: 'Method Not Allowed' });
+        } catch (err) {
+          console.error('[api/models/config] error:', err);
+          sendJson(res, 500, { error: 'models config request failed' });
+        }
+      });
+    },
+  };
+}
+
 function fixGlobReaddHmrPlugin(): Plugin {
   return {
     name: 'fix-glob-readd-hmr',
@@ -106,9 +157,11 @@ export default defineConfig(({ mode }) => {
     env.FISH_VOICE_ID || process.env.FISH_VOICE_ID || DEFAULT_VOICE_ID;
 
   return {
-    plugins: [mkcert(), fishAudioApiPlugin(fishApiKey, defaultVoiceId),fixGlobReaddHmrPlugin()],
+    plugins: [mkcert(), fishAudioApiPlugin(fishApiKey, defaultVoiceId), modelsConfigApiPlugin(), fixGlobReaddHmrPlugin()],
 server: {
   host: true,
+  // 配置の保存で config.json が書き換わっても、リロードさせない
+  watch: { ignored: ['**/src/models/config.json'] },
 }
   };
 });

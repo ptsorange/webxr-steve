@@ -9,6 +9,8 @@ import { startRecording, stopRecording } from './assets/record';
 import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
 import { initModels, updateModels } from './modelManager';
 import { isTalking, setIsTalking } from './talkingState';
+import { setCameraProvider } from './tools/tools';
+import { PinchLocomotion } from './locomotion';
 export { isTalking } from './talkingState';
 
 let listening = false
@@ -27,10 +29,24 @@ const camera = new THREE.PerspectiveCamera(
 );
 camera.position.set(0, 1.6, 2.5);
 
+// VRで移動するための親。camera と手をこの中に入れて、rig ごと動かす。
+// (rig は回転させない。位置だけ動かす)
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig);
+
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 document.body.appendChild(renderer.domElement);
+
+// AIツール(カメラ位置への移動など)から使うカメラ。
+// VR中の頭の姿勢は XR カメラにあり、通常の camera は OrbitControls の姿勢になるので切り替える。
+setCameraProvider(() => {
+  if (renderer.xr.isPresenting) return renderer.xr.getCamera();
+  camera.updateMatrixWorld();
+  return camera;
+});
 
 // カメラ操作
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -72,32 +88,44 @@ const OUTLINE_RECORDING_COLOR = new THREE.Color(0x22c55e);
 const GHOST_IDLE_COLOR = new THREE.Color(0x000000);
 const BONE_IDLE_COLOR = new THREE.Color(0x5a0000);
 const OUTLINE_IDLE_COLOR = new THREE.Color(0x545454);
+// 移動中(右手ピンチ)の黄色。録音中の緑より優先して、その手だけ光らせる
+const GHOST_MOVING_COLOR = new THREE.Color(0xffd60a);
+const BONE_MOVING_COLOR = new THREE.Color(0xfff176);
+const OUTLINE_MOVING_COLOR = new THREE.Color(0xffee58);
+const GHOST_IDLE_OPACITY = 0.5;   // 手の半透明メッシュの透明度。大きいほど濃くなる
+const GHOST_MOVING_OPACITY = 0.85; // 移動中は濃くして光って見せる
 let recordingColorWeight = 0;
-
-const boneMat = new THREE.MeshBasicMaterial({ color: BONE_IDLE_COLOR }); // 黒っぽい赤
 
 // 手の形の半透明メッシュ
 const handModelFactory = new XRHandModelFactory();
-const ghostMat = new THREE.MeshBasicMaterial({
-  color: GHOST_IDLE_COLOR, // 黒
-  transparent: true,
-  opacity: 0.5,      // 透明度。大きいほど濃くなる
-  depthWrite: false, // 中の骨が透けて見えるように
-});
 
 // アウトライン(裏面を法線方向に少し膨らませて描く)
 const OUTLINE_WIDTH = 0.0025; // アウトラインの太さ(m)
-const outlineMat = new THREE.MeshBasicMaterial({
-  color: OUTLINE_IDLE_COLOR, // 黒っぽい赤
-  side: THREE.BackSide,
-});
-outlineMat.onBeforeCompile = (shader) => {
-  shader.vertexShader = shader.vertexShader.replace(
-    '#include <skinning_vertex>',
-    `#include <skinning_vertex>
-     transformed += normalize(objectNormal) * ${OUTLINE_WIDTH.toFixed(5)};`
-  );
-};
+
+/** 手ごとの色を別々に変えられるよう、マテリアルは手ごとに作る */
+function createHandMaterials() {
+  const boneMat = new THREE.MeshBasicMaterial({ color: BONE_IDLE_COLOR }); // 黒っぽい赤
+  const ghostMat = new THREE.MeshBasicMaterial({
+    color: GHOST_IDLE_COLOR, // 黒
+    transparent: true,
+    opacity: GHOST_IDLE_OPACITY,
+    depthWrite: false, // 中の骨が透けて見えるように
+  });
+  const outlineMat = new THREE.MeshBasicMaterial({
+    color: OUTLINE_IDLE_COLOR, // 黒っぽい赤
+    side: THREE.BackSide,
+  });
+  outlineMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <skinning_vertex>',
+      `#include <skinning_vertex>
+       transformed += normalize(objectNormal) * ${OUTLINE_WIDTH.toFixed(5)};`
+    );
+  };
+  return { boneMat, ghostMat, outlineMat };
+}
+
+const locomotion = new PinchLocomotion(rig);
 
 const MIDDLE_PINCH_START_DIST = 0.025; // 親指と中指がくっついたと判定する距離(m)
 const MIDDLE_PINCH_END_DIST = 0.035;   // 離したと判定する距離(m)
@@ -106,14 +134,15 @@ let isLeftMiddlePinching = false;
 const skeletons = [0, 1].map((i) => {
   const hand = renderer.xr.getHand(i);
   hand.add(handModelFactory.createHandModel(hand, 'mesh'));
-  scene.add(hand);
+  rig.add(hand);
 
-  const mesh = new THREE.InstancedMesh(boneGeo, boneMat, BONES.length);
+  const mats = createHandMaterials();
+  const mesh = new THREE.InstancedMesh(boneGeo, mats.boneMat, BONES.length);
   mesh.frustumCulled = false;
   mesh.visible = false;
   scene.add(mesh);
 
-  const entry = { hand, mesh, handedness: 'none' as XRHandedness };
+  const entry = { hand, mesh, mats, movingWeight: 0, handedness: 'none' as XRHandedness };
   hand.addEventListener('connected', (event) => {
     entry.handedness = event.data.handedness;
   });
@@ -129,6 +158,8 @@ const skeletons = [0, 1].map((i) => {
 });
 
 renderer.xr.addEventListener('sessionend', () => {
+  rig.position.set(0, 0, 0); // デスクトップ表示に影響しないよう、VRで動いたぶんを戻す
+  locomotion.release();
   if (isLeftMiddlePinching) {
     isLeftMiddlePinching = false;
     setListening(false);
@@ -235,9 +266,21 @@ function updateLeftHandMiddlePinch() {
   }
 }
 
+// 右手の親指と中指をくっつけたまま動かすと、その方向へ進む
+function updateRightHandMove(delta: number) {
+  const right = skeletons.find((s) => s.handedness === 'right');
+  const joints = right && ((right.hand as any).joints as Record<string, THREE.Object3D>);
+  const tracked =
+    !!right &&
+    right.hand.visible &&
+    !!joints &&
+    JOINT_NAMES.every((n) => joints[n] && joints[n].visible);
+  locomotion.update(tracked ? joints! : null, delta);
+}
+
 // 手のメッシュは非同期で読み込まれるので、読み込み後に1回だけ半透明マテリアルへ差し替える
 function applyGhostMaterial() {
-  for (const { hand } of skeletons) {
+  for (const { hand, mats } of skeletons) {
     const targets: THREE.SkinnedMesh[] = [];
     hand.traverse((obj) => {
       const m = obj as THREE.SkinnedMesh;
@@ -245,13 +288,13 @@ function applyGhostMaterial() {
     });
 
     for (const m of targets) {
-      m.material = ghostMat;
+      m.material = mats.ghostMat;
       m.userData.ghost = true;
       m.renderOrder = 2; // 骨より後に描く
       m.frustumCulled = false;
 
       // 同じスケルトンを共有するアウトライン用メッシュ
-      const outline = new THREE.SkinnedMesh(m.geometry, outlineMat);
+      const outline = new THREE.SkinnedMesh(m.geometry, mats.outlineMat);
       outline.bind(m.skeleton, m.bindMatrix);
       outline.userData.outline = true;
       outline.renderOrder = 1;
@@ -355,6 +398,9 @@ renderer.setAnimationLoop(() => {
   const delta = timer.getDelta();
   const elapsed = timer.getElapsed();
 
+  // rig を動かすのは描画の前に済ませる(手のメッシュと骨の位置をずらさないため)
+  updateRightHandMove(delta);
+
   const targetTalkWeight = isTalking ? 1 : 0;
   talkWeight = THREE.MathUtils.lerp(talkWeight, targetTalkWeight, Math.min(1, delta * 8));
 
@@ -364,9 +410,22 @@ renderer.setAnimationLoop(() => {
     targetRecordingWeight,
     Math.min(1, delta * 8)
   );
-  ghostMat.color.lerpColors(GHOST_IDLE_COLOR, GHOST_RECORDING_COLOR, recordingColorWeight);
-  outlineMat.color.lerpColors(OUTLINE_IDLE_COLOR, OUTLINE_RECORDING_COLOR, recordingColorWeight);
-  boneMat.color.lerpColors(BONE_IDLE_COLOR, BONE_RECORDING_COLOR, recordingColorWeight);
+  for (const sk of skeletons) {
+    // 右手で移動中(ピンチ中)のとき、その手だけ黄色に光らせる
+    const movingTarget = sk.handedness === 'right' && locomotion.isActive ? 1 : 0;
+    sk.movingWeight = THREE.MathUtils.lerp(sk.movingWeight, movingTarget, Math.min(1, delta * 12));
+    const w = sk.movingWeight;
+    sk.mats.ghostMat.color
+      .lerpColors(GHOST_IDLE_COLOR, GHOST_RECORDING_COLOR, recordingColorWeight)
+      .lerp(GHOST_MOVING_COLOR, w);
+    sk.mats.outlineMat.color
+      .lerpColors(OUTLINE_IDLE_COLOR, OUTLINE_RECORDING_COLOR, recordingColorWeight)
+      .lerp(OUTLINE_MOVING_COLOR, w);
+    sk.mats.boneMat.color
+      .lerpColors(BONE_IDLE_COLOR, BONE_RECORDING_COLOR, recordingColorWeight)
+      .lerp(BONE_MOVING_COLOR, w);
+    sk.mats.ghostMat.opacity = THREE.MathUtils.lerp(GHOST_IDLE_OPACITY, GHOST_MOVING_OPACITY, w);
+  }
 
   if (currentVrm) {
     updateIdleAnimation(currentVrm, elapsed);
@@ -383,6 +442,8 @@ renderer.setAnimationLoop(() => {
   updateHandSkeletons();
   updateLeftHandMiddlePinch();
   applyGhostMaterial();
-  controls.update();
+  // VRでは頭の動きがカメラになるので、OrbitControls で camera を上書きしない
+  controls.enabled = !renderer.xr.isPresenting;
+  if (controls.enabled) controls.update();
   renderer.render(scene, camera);
 });

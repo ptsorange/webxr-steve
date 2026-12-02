@@ -1,0 +1,145 @@
+import * as THREE from 'three';
+import type { ChatCompletionTool } from 'groq-sdk/resources/chat/completions';
+import { hideModelLabels, listModelKeys, moveModelTo, showModelLabels } from '../modelManager';
+
+/** AI から呼べるツール。execute が実処理。 */
+interface AiTool {
+  name: string;
+  /** Groq に渡す JSON Schema。モデルが増減するので呼ぶたびに作る。出せないときは null(ツールを渡さない) */
+  createDefinition(): ChatCompletionTool | null;
+  execute(args: Record<string, unknown>): unknown | Promise<unknown>;
+}
+
+// ===== カメラ(ユーザーの頭)の取得 =====
+// main.ts が camera / renderer を持っているので、取得方法だけ注入してもらう。
+let cameraProvider: (() => THREE.Camera) | null = null;
+export function setCameraProvider(fn: () => THREE.Camera): void {
+  cameraProvider = fn;
+}
+
+const _pos = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+const _scale = new THREE.Vector3();
+const _euler = new THREE.Euler();
+
+/** 角度を -π〜π に収める */
+function wrapAngle(a: number): number {
+  return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+// ===== ツール定義 =====
+const moveModelToCamera: AiTool = {
+  name: 'move_model_to_camera',
+  createDefinition() {
+    const models = listModelKeys();
+    if (models.length === 0) return null;
+    return {
+      type: 'function',
+      function: {
+        name: 'move_model_to_camera',
+        description:
+          '指定した3Dモデルを、ユーザーのカメラ(頭)の現在の位置に移動し、ユーザーが今向いている方向を向かせる。' +
+          '移動後の位置と向きは保存され、次に起動したときも残る。' +
+          '「家をこっちに持ってきて」「ここにテレビを置いて」のように、モデルを自分のいる場所に置いてほしいときに使う。' +
+          'モデルコンフィグを開いて出ているファイル名(house.ts など)で呼ばれたときは、.ts を除いた名前(house)で選ぶ。' +
+          '「こっちに」「ここに」「持ってきて」だけでどのモデルか分からないときは、ツールを呼ばずに聞き返す。',
+        parameters: {
+          type: 'object',
+          properties: {
+            model: {
+              type: 'string',
+              enum: models,
+              description: '移動するモデルの名前(.ts は付けない)。house なら家、tv ならテレビのように、ファイル名で選ぶ。',
+            },
+          },
+          required: ['model'],
+          additionalProperties: false,
+        },
+      },
+    };
+  },
+  execute(args) {
+    const model = args.model;
+    const available = listModelKeys();
+    if (typeof model !== 'string' || !available.includes(model)) {
+      return { ok: false, error: `unknown model: ${String(model)}`, available };
+    }
+    if (!cameraProvider) return { ok: false, error: 'camera is not available' };
+
+    const camera = cameraProvider();
+    // VR 中の XR カメラ(ArrayCamera)は position/quaternion が空で matrixWorld だけが頭の姿勢なので、
+    // getWorldPosition 等(行列を再計算する)は使わず matrixWorld を直接分解する
+    camera.matrixWorld.decompose(_pos, _quat, _scale);
+    // 見上げ・見下げ・傾きでモデルが倒れないよう、水平方向の向き(yaw)だけ使う
+    const yaw = _euler.setFromQuaternion(_quat, 'YXZ').y;
+    // モデルの正面は +Z(src/models の規約)。カメラは -Z を向くので、π 回してユーザーの視線方向を正面にする
+    const rotY = wrapAngle(yaw + Math.PI);
+
+    const moved = moveModelTo(model, _pos, rotY);
+    if (!moved) return { ok: false, error: `model not spawned: ${model}`, available };
+    return { ok: true, moved };
+  },
+};
+
+const openModelConfig: AiTool = {
+  name: 'open_model_config',
+  createDefinition() {
+    if (listModelKeys().length === 0) return null;
+    return {
+      type: 'function',
+      function: {
+        name: 'open_model_config',
+        description:
+          'モデルコンフィグを開く。シーンにある各3Dモデルの上に、そのファイル名(house.ts、tv.ts など)のラベルを表示する。' +
+          'ユーザーが「モデルコンフィグを開いて」「どんなモデルがあるか見せて」のように、置かれているモデルを確認したいときに使う。' +
+          'ラベルは、コンフィグを閉じるか、ほかのツールが実行されると消える。',
+        parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      },
+    };
+  },
+  execute() {
+    const models = showModelLabels();
+    return { ok: true, models: models.map((m) => `${m}.ts`) };
+  },
+};
+
+const closeModelConfig: AiTool = {
+  name: 'close_model_config',
+  createDefinition() {
+    return {
+      type: 'function',
+      function: {
+        name: 'close_model_config',
+        description:
+          'モデルコンフィグを閉じる(各モデルの上のファイル名ラベルを消す)。' +
+          'ユーザーが「コンフィグを閉じて」「ラベルを消して」と言ったときに使う。',
+        parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      },
+    };
+  },
+  execute() {
+    return { ok: true, wasOpen: hideModelLabels() };
+  },
+};
+
+const tools: AiTool[] = [moveModelToCamera, openModelConfig, closeModelConfig];
+
+/** Groq に渡す tools。呼ぶたびに今あるモデルから作る */
+export function getToolDefinitions(): ChatCompletionTool[] {
+  return tools.flatMap((t) => t.createDefinition() ?? []);
+}
+
+export async function runTool(name: string, rawArgs: string): Promise<string> {
+  const tool = tools.find((t) => t.name === name);
+  if (!tool) return JSON.stringify({ ok: false, error: `unknown tool: ${name}` });
+  try {
+    const args = rawArgs?.trim() ? JSON.parse(rawArgs) : {};
+    return JSON.stringify(await tool.execute(args));
+  } catch (err) {
+    console.error(`[tool:${name}]`, err);
+    return JSON.stringify({ ok: false, error: String(err) });
+  } finally {
+    // モデルコンフィグは、開くツール以外が実行されたら閉じる(成否は問わない)
+    if (name !== openModelConfig.name) hideModelLabels();
+  }
+}
