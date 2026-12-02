@@ -66,12 +66,12 @@ const JOINT_NAMES = [...new Set(FINGERS.flat())];
 const BONE_RADIUS = 0.000; // 棒の太さ(m)
 const TIP_TRIM = 0.012;    // 指先の棒を短くして、手の外にはみ出ないようにする(m)
 const boneGeo = new THREE.CylinderGeometry(1, 1, 1, 8); // 半径1・長さ1を後でスケールする
-const BONE_IDLE_COLOR = new THREE.Color(0x5a0000);
 const BONE_RECORDING_COLOR = new THREE.Color(0x16a34a);
-const GHOST_IDLE_COLOR = new THREE.Color(0x000000);
 const GHOST_RECORDING_COLOR = new THREE.Color(0x0f5132);
-const OUTLINE_IDLE_COLOR = new THREE.Color(0x8b0000);
 const OUTLINE_RECORDING_COLOR = new THREE.Color(0x22c55e);
+const GHOST_IDLE_COLOR = new THREE.Color(0x000000);
+const BONE_IDLE_COLOR = new THREE.Color(0x5a0000);
+const OUTLINE_IDLE_COLOR = new THREE.Color(0x545454);
 let recordingColorWeight = 0;
 
 const boneMat = new THREE.MeshBasicMaterial({ color: BONE_IDLE_COLOR }); // 黒っぽい赤
@@ -173,25 +173,65 @@ function updateHandSkeletons() {
     mesh.instanceMatrix.needsUpdate = true;
   }
 }
+const MIN_HAND_SPAN = 0.05;      // 手首〜中指先がこれ未満なら「潰れている」とみなす(m)
+const PINCH_CONFIRM_FRAMES = 3;  // 連続して条件を満たしたフレーム数で確定
+let pinchFrameCount = 0;
+
+function releaseLeftPinch() {
+  pinchFrameCount = 0;
+  if (isLeftMiddlePinching) {
+    isLeftMiddlePinching = false;
+    setListening(false);
+  }
+}
+
 function updateLeftHandMiddlePinch() {
   const left = skeletons.find((s) => s.handedness === 'left');
-  if (!left) return;
+  if (!left) {
+    releaseLeftPinch();
+    return;
+  }
 
-  const joints = left.hand.joints;
+  const joints = (left.hand as any).joints as Record<string, THREE.Object3D>;
+
+  // 全関節が有効にトラッキングされているか
+  const tracked =
+    left.hand.visible &&
+    joints &&
+    JOINT_NAMES.every((n) => joints[n] && joints[n].visible);
+  if (!tracked) {
+    releaseLeftPinch(); // 画面外に出たら離した扱い
+    return;
+  }
+
   const thumbTip = joints['thumb-tip'];
   const middleTip = joints['middle-finger-tip'];
-  if (!thumbTip?.visible || !middleTip?.visible) return;
+  const wrist = joints['wrist'];
 
   thumbTip.getWorldPosition(_a);
   middleTip.getWorldPosition(_b);
   const dist = _a.distanceTo(_b);
 
-  if (!isLeftMiddlePinching && dist < MIDDLE_PINCH_START_DIST) {
-    isLeftMiddlePinching = true;
-    setListening(true);
-  } else if (isLeftMiddlePinching && dist > MIDDLE_PINCH_END_DIST) {
-    isLeftMiddlePinching = false;
-    setListening(false);
+  // 手の形が潰れていないか(関節が全部同じ位置にある状態を弾く)
+  wrist.getWorldPosition(_mid);
+  const span = _mid.distanceTo(_b);
+  if (span < MIN_HAND_SPAN) {
+    releaseLeftPinch();
+    return;
+  }
+
+  if (!isLeftMiddlePinching) {
+    if (dist < MIDDLE_PINCH_START_DIST) {
+      pinchFrameCount++;
+      if (pinchFrameCount >= PINCH_CONFIRM_FRAMES) {
+        isLeftMiddlePinching = true;
+        setListening(true);
+      }
+    } else {
+      pinchFrameCount = 0;
+    }
+  } else if (dist > MIDDLE_PINCH_END_DIST) {
+    releaseLeftPinch();
   }
 }
 
