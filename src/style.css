@@ -1,0 +1,56 @@
+body {
+  margin: 0;
+  overflow: hidden;
+}
+
+.talk-toggle-btn {
+  /* 数値 × 4px。Tailwind の top-4 = 16px と同じ感覚 */
+  --top: 4;
+  --right: 4;
+
+  position: fixed;
+  top: calc(var(--top) * 4px);
+  right: calc(var(--right) * 4px);
+  z-index: 1000;
+  padding: 10px 18px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  background-color: #3a3f4b;
+  border: 1px solid #5c6370;
+  border-radius: 8px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+/* 音声認識ボタンは話すボタンの下に配置 (16 × 4px = 64px) */
+.mic-toggle-btn {
+  --top: 16;
+}
+
+.talk-toggle-btn:hover {
+  background-color: #4b5263;
+}
+
+.talk-toggle-btn.is-talking {
+  background-color: #2e8b57;
+  border-color: #3cb371;
+}
+
+.speech-log{
+    position: fixed;
+  top: 16px;
+  right: 160px;
+  z-index: 1000;
+  padding: 10px 18px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  background-color: #3a3f4b;
+  border: 1px solid #5c6370;
+  border-radius: 8px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
