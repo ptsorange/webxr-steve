@@ -84,6 +84,21 @@ function fishAudioApiPlugin(
   };
 }
 
+function fixGlobReaddHmrPlugin(): Plugin {
+  return {
+    name: 'fix-glob-readd-hmr',
+    enforce: 'post',
+    hotUpdate({ type, file, modules }) {
+      if (type !== 'create') return;
+      const filtered = modules.filter(
+        (mod) =>
+          !(mod.file === file && mod.importers.size === 0 && !mod.isSelfAccepting),
+      );
+      if (filtered.length !== modules.length) return filtered;
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const fishApiKey = env.FISH_API_KEY || process.env.FISH_API_KEY;
@@ -91,9 +106,9 @@ export default defineConfig(({ mode }) => {
     env.FISH_VOICE_ID || process.env.FISH_VOICE_ID || DEFAULT_VOICE_ID;
 
   return {
-    plugins: [mkcert(), fishAudioApiPlugin(fishApiKey, defaultVoiceId)],
-    server: {
-      host: true,
-    },
+    plugins: [mkcert(), fishAudioApiPlugin(fishApiKey, defaultVoiceId),fixGlobReaddHmrPlugin()],
+server: {
+  host: true,
+}
   };
 });
