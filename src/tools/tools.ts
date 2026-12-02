@@ -122,6 +122,47 @@ const closeModelConfig: AiTool = {
   },
 };
 
+const makeModels: AiTool = {
+  name: 'make_models',
+  createDefinition() {
+    return {
+      type: 'function',
+      function: {
+        name: 'make_models',
+        description:
+          '新しい3Dモデルを作成する。' +
+          '「新しい家具を作って」「テレビほしい」のように、新しいモデルを作りたいときに使う。' +
+          'モデル名は英語（小文字・英数字のみ、例: sofa, tv, desk）にし、.ts は付けない。' +
+          '「何か作って」など対象がまったく指定されていないときはツールを呼ばずに聞き返す。',
+        parameters: {
+          type: 'object',
+          properties: {
+            model: {
+              type: 'string',
+              description: '作成するモデルの英語名(.ts は付けない)。例: house, tv, chair',
+            },
+            prompt: {
+              type: 'string',
+              description: '3Dモデル生成AIに渡すシンプルな説明文。例: "house", "desk with a laptop on top"',
+            },
+          },
+          required: ['model', 'prompt'],
+          additionalProperties: false,
+        },
+      },
+    };
+  },
+  execute(args) {
+    console.log('model:', args.model);
+    console.log('prompt:', args.prompt);
+    return {
+      ok: true,
+      model: args.model,
+      prompt: args.prompt,
+    };
+  },
+};
+
 const tools: AiTool[] = [moveModelToCamera, openModelConfig, closeModelConfig];
 
 /** Groq に渡す tools。呼ぶたびに今あるモデルから作る */

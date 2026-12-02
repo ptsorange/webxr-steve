@@ -10,7 +10,7 @@ import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
 import { initModels, updateModels } from './modelManager';
 import { isTalking, setIsTalking } from './talkingState';
 import { setCameraProvider } from './tools/tools';
-import { PinchLocomotion } from './locomotion';
+import { PinchLocomotion, PinchTurn } from './locomotion';
 export { isTalking } from './talkingState';
 
 let listening = false
@@ -29,8 +29,7 @@ const camera = new THREE.PerspectiveCamera(
 );
 camera.position.set(0, 1.6, 2.5);
 
-// VRで移動するための親。camera と手をこの中に入れて、rig ごと動かす。
-// (rig は回転させない。位置だけ動かす)
+// VRで移動・視点回転するための親。camera と手をこの中に入れて、rig ごと動かす。
 const rig = new THREE.Group();
 rig.add(camera);
 scene.add(rig);
@@ -126,6 +125,7 @@ function createHandMaterials() {
 }
 
 const locomotion = new PinchLocomotion(rig);
+const turn = new PinchTurn(rig, camera);
 
 const MIDDLE_PINCH_START_DIST = 0.025; // 親指と中指がくっついたと判定する距離(m)
 const MIDDLE_PINCH_END_DIST = 0.035;   // 離したと判定する距離(m)
@@ -147,10 +147,7 @@ const skeletons = [0, 1].map((i) => {
     entry.handedness = event.data.handedness;
   });
   hand.addEventListener('disconnected', () => {
-    if (entry.handedness === 'left' && isLeftMiddlePinching) {
-      isLeftMiddlePinching = false;
-      setListening(false);
-    }
+    // 画面外などでトラッキングが切れてもピンチ中なら直前の判定を維持する
     entry.handedness = 'none';
   });
 
@@ -159,11 +156,10 @@ const skeletons = [0, 1].map((i) => {
 
 renderer.xr.addEventListener('sessionend', () => {
   rig.position.set(0, 0, 0); // デスクトップ表示に影響しないよう、VRで動いたぶんを戻す
+  rig.rotation.set(0, 0, 0);
   locomotion.release();
-  if (isLeftMiddlePinching) {
-    isLeftMiddlePinching = false;
-    setListening(false);
-  }
+  turn.release();
+  releaseLeftPinch();
 });
 
 const _a = new THREE.Vector3();
@@ -218,20 +214,17 @@ function releaseLeftPinch() {
 
 function updateLeftHandMiddlePinch() {
   const left = skeletons.find((s) => s.handedness === 'left');
-  if (!left) {
-    releaseLeftPinch();
-    return;
-  }
-
-  const joints = (left.hand as any).joints as Record<string, THREE.Object3D>;
+  const joints = left && ((left.hand as any).joints as Record<string, THREE.Object3D>);
 
   // 全関節が有効にトラッキングされているか
   const tracked =
+    !!left &&
     left.hand.visible &&
-    joints &&
+    !!joints &&
     JOINT_NAMES.every((n) => joints[n] && joints[n].visible);
   if (!tracked) {
-    releaseLeftPinch(); // 画面外に出たら離した扱い
+    // 画面外などでトラッキングできない間は直前の判定を維持し、復帰時に離していたら離す
+    if (!isLeftMiddlePinching) pinchFrameCount = 0;
     return;
   }
 
@@ -247,7 +240,7 @@ function updateLeftHandMiddlePinch() {
   wrist.getWorldPosition(_mid);
   const span = _mid.distanceTo(_b);
   if (span < MIN_HAND_SPAN) {
-    releaseLeftPinch();
+    if (!isLeftMiddlePinching) pinchFrameCount = 0;
     return;
   }
 
@@ -266,7 +259,7 @@ function updateLeftHandMiddlePinch() {
   }
 }
 
-// 右手の親指と中指をくっつけたまま動かすと、その方向へ進む
+// 右手の親指と中指で移動、親指と薬指で視点回転(誤動作防止のため同時には発動しない)
 function updateRightHandMove(delta: number) {
   const right = skeletons.find((s) => s.handedness === 'right');
   const joints = right && ((right.hand as any).joints as Record<string, THREE.Object3D>);
@@ -275,7 +268,13 @@ function updateRightHandMove(delta: number) {
     right.hand.visible &&
     !!joints &&
     JOINT_NAMES.every((n) => joints[n] && joints[n].visible);
-  locomotion.update(tracked ? joints! : null, delta);
+  if (!tracked || !joints) {
+    locomotion.release();
+    turn.release();
+    return;
+  }
+  if (!turn.isActive) locomotion.update(joints, delta);
+  if (!locomotion.isActive) turn.update(joints, delta);
 }
 
 // 手のメッシュは非同期で読み込まれるので、読み込み後に1回だけ半透明マテリアルへ差し替える
@@ -411,8 +410,8 @@ renderer.setAnimationLoop(() => {
     Math.min(1, delta * 8)
   );
   for (const sk of skeletons) {
-    // 右手で移動中(ピンチ中)のとき、その手だけ黄色に光らせる
-    const movingTarget = sk.handedness === 'right' && locomotion.isActive ? 1 : 0;
+    // 右手で移動中・視点回転中(ピンチ中)のとき、その手だけ黄色に光らせる
+    const movingTarget = sk.handedness === 'right' && (locomotion.isActive || turn.isActive) ? 1 : 0;
     sk.movingWeight = THREE.MathUtils.lerp(sk.movingWeight, movingTarget, Math.min(1, delta * 12));
     const w = sk.movingWeight;
     sk.mats.ghostMat.color

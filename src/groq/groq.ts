@@ -82,9 +82,8 @@ export async function useAi(message: string, aiModel: string, systemPrompt: stri
     },
   ];
 
-  // 今あるモデルの名前で作ったツール定義(モデルが 0 個なら tools は渡さない)
   const tools = getToolDefinitions();
-  const toolOptions = tools.length > 0 ? { "tools": tools, "tool_choice": "auto" as const } : {};
+  const toolOptions = { "tools": tools, "tool_choice": "auto" as const };
 
   // ツール呼び出しが続く場合に備えて、上限つきで繰り返す
   const MAX_TOOL_ROUNDS = 5;
