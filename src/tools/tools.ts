@@ -27,6 +27,38 @@ function wrapAngle(a: number): number {
   return Math.atan2(Math.sin(a), Math.cos(a));
 }
 
+// ===== モデル生成サーバー(Flask + opencode) =====
+const MODEL_SERVER_URL = 'http://192.168.11.49:5000';
+
+/**
+ * Flask の /makeModel, /modifyModel を呼ぶ。
+ * opencode の実行は数十秒〜数分かかるので、完了を待たずに「依頼した」時点で返す。
+ * (待つと Groq 側のツール呼び出しが長時間ブロックされるため)
+ */
+function requestModelServer(path: '/makeModel' | '/modifyModel', params: { name: string; prompt: string }): void {
+  const url = `${MODEL_SERVER_URL}${path}?${new URLSearchParams(params)}`;
+  fetch(url)
+    .then((res) => {
+      if (res.ok) console.log(`[model-server] ${path} done:`, params.name);
+      else console.error(`[model-server] ${path} failed: HTTP ${res.status}`);
+    })
+    .catch((err) => console.error(`[model-server] ${path} error:`, err));
+}
+
+/** ファイル名・パスに使うので、英小文字と数字だけ許可 */
+const MODEL_NAME_PATTERN = /^[a-z0-9]+$/;
+
+/** 既に同じモデル名があれば name2, name3... のように連番を振って重複しない名前を返す */
+function resolveUniqueModelName(baseName: string): string {
+  const existing = new Set(listModelKeys());
+  if (!existing.has(baseName)) return baseName;
+  let suffix = 2;
+  while (existing.has(`${baseName}${suffix}`)) {
+    suffix++;
+  }
+  return `${baseName}${suffix}`;
+}
+
 // ===== ツール定義 =====
 const moveModelToCamera: AiTool = {
   name: 'move_model_to_camera',
@@ -153,17 +185,78 @@ const makeModels: AiTool = {
     };
   },
   execute(args) {
-    console.log('model:', args.model);
-    console.log('prompt:', args.prompt);
+    const { model, prompt } = args;
+    if (typeof model !== 'string' || !MODEL_NAME_PATTERN.test(model)) {
+      return { ok: false, error: 'model must be lowercase alphanumeric (no .ts)' };
+    }
+    if (typeof prompt !== 'string' || !prompt.trim()) {
+      return { ok: false, error: 'prompt is required' };
+    }
+    const modelName = resolveUniqueModelName(model);
+    requestModelServer('/makeModel', { name: modelName, prompt });
     return {
       ok: true,
-      model: args.model,
-      prompt: args.prompt,
+      started: true,
+      model: modelName,
+      message: 'モデルの生成を依頼した。完了まで数分かかる。',
     };
   },
 };
 
-const tools: AiTool[] = [moveModelToCamera, openModelConfig, closeModelConfig];
+const modifyModel: AiTool = {
+  name: 'modify_model',
+  createDefinition() {
+    const models = listModelKeys();
+    if (models.length === 0) return null;
+    return {
+      type: 'function',
+      function: {
+        name: 'modify_model',
+        description:
+          '既にある3Dモデルの見た目や形を修正する。' +
+          '「家の屋根を赤くして」「テレビをもっと大きくして」のように、既存モデルを変更したいときに使う。' +
+          '位置を動かしたいだけのときは使わず、move_model_to_camera を使う。' +
+          'モデルコンフィグで出ているファイル名(house.ts など)で呼ばれたときは、.ts を除いた名前(house)で選ぶ。' +
+          'どのモデルか、何を直すのかが分からないときは、ツールを呼ばずに聞き返す。',
+        parameters: {
+          type: 'object',
+          properties: {
+            model: {
+              type: 'string',
+              enum: models,
+              description: '修正するモデルの名前(.ts は付けない)。',
+            },
+            prompt: {
+              type: 'string',
+              description: '修正内容の具体的な説明。例: "屋根を赤くする", "make the legs longer"',
+            },
+          },
+          required: ['model', 'prompt'],
+          additionalProperties: false,
+        },
+      },
+    };
+  },
+  execute(args) {
+    const { model, prompt } = args;
+    const available = listModelKeys();
+    if (typeof model !== 'string' || !available.includes(model)) {
+      return { ok: false, error: `unknown model: ${String(model)}`, available };
+    }
+    if (typeof prompt !== 'string' || !prompt.trim()) {
+      return { ok: false, error: 'prompt is required' };
+    }
+    requestModelServer('/modifyModel', { name: model, prompt });
+    return {
+      ok: true,
+      started: true,
+      model,
+      message: 'モデルの修正を依頼した。完了まで数分かかる。',
+    };
+  },
+};
+
+const tools: AiTool[] = [moveModelToCamera, openModelConfig, closeModelConfig, makeModels, modifyModel];
 
 /** Groq に渡す tools。呼ぶたびに今あるモデルから作る */
 export function getToolDefinitions(): ChatCompletionTool[] {
