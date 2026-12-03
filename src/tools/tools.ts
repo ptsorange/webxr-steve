@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import type { ChatCompletionTool } from 'groq-sdk/resources/chat/completions';
-import { hideModelLabels, listModelKeys, moveModelTo, showModelLabels } from '../modelManager';
+import { fishAudioTTS } from '../fishAudio/fishAudio';
+import {
+  hideModelLabels,
+  listModelKeys,
+  listModelPoses,
+  moveModelTo,
+  setModelPose,
+  showModelLabels,
+  type ModelPose,
+} from '../modelManager';
 
 /** AI から呼べるツール。execute が実処理。 */
 interface AiTool {
@@ -38,9 +47,12 @@ const MODEL_SERVER_URL = 'http://192.168.11.49:5000';
 function requestModelServer(path: '/makeModel' | '/modifyModel', params: { name: string; prompt: string }): void {
   const url = `${MODEL_SERVER_URL}${path}?${new URLSearchParams(params)}`;
   fetch(url)
-    .then((res) => {
+    .then(async (res) => {
+      // main.py が返す message(「できたよ!」など)をスティーブに喋らせる
+      const body = (await res.json().catch(() => null)) as { message?: string } | null;
       if (res.ok) console.log(`[model-server] ${path} done:`, params.name);
       else console.error(`[model-server] ${path} failed: HTTP ${res.status}`);
+      if (body?.message) await fishAudioTTS(body.message);
     })
     .catch((err) => console.error(`[model-server] ${path} error:`, err));
 }
@@ -124,14 +136,15 @@ const openModelConfig: AiTool = {
         description:
           'モデルコンフィグを開く。シーンにある各3Dモデルの上に、そのファイル名(house.ts、tv.ts など)のラベルを表示する。' +
           'ユーザーが「モデルコンフィグを開いて」「どんなモデルがあるか見せて」のように、置かれているモデルを確認したいときに使う。' +
-          'ラベルは、コンフィグを閉じるか、ほかのツールが実行されると消える。',
+          'ラベルには各モデルの現在の x, y, z, size, rotate も表示される。' +
+          'ラベルは、コンフィグを閉じるか、ほかのツール(modify_model_config を除く)が実行されると消える。',
         parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
       },
     };
   },
   execute() {
     const models = showModelLabels();
-    return { ok: true, models: models.map((m) => `${m}.ts`) };
+    return { ok: true, models: models.map((m) => `${m}.ts`), poses: listModelPoses() };
   },
 };
 
@@ -256,7 +269,87 @@ const modifyModel: AiTool = {
   },
 };
 
-const tools: AiTool[] = [moveModelToCamera, openModelConfig, closeModelConfig, makeModels, modifyModel];
+/** 数値で渡せる配置の項目 */
+const POSE_FIELDS = ['x', 'y', 'z', 'size', 'rotate'] as const;
+
+const modifyModelConfig: AiTool = {
+  name: 'modify_model_config',
+  createDefinition() {
+    const models = listModelKeys();
+    if (models.length === 0) return null;
+    const poses = listModelPoses();
+    const current = models
+      .map((m) => {
+        const p = poses[m];
+        return p ? `${m}(x=${p.x}, y=${p.y}, z=${p.z}, size=${p.size}, rotate=${p.rotate})` : m;
+      })
+      .join('、');
+    const num = (description: string) => ({ type: 'number', description });
+    return {
+      type: 'function',
+      function: {
+        name: 'modify_model_config',
+        description:
+          '3Dモデルの配置(x, y, z, size, rotate)を数値で変更する。変更したい項目だけ渡す(省略した項目は今のまま)。' +
+          'x・zは水平位置(m, ワールド座標)、yは高さ(m)、sizeは元の大きさに対する倍率(1が元のまま、2で2倍)、' +
+          'rotateは向き(度, Y軸回転)。' +
+          '「家を2倍にして」「テレビを90度回して」「ソファを少し浮かせて」のように、位置・大きさ・向きを指定したいときに使う。' +
+          '「もう少し大きく」のような相対的な指示は、下の現在値から計算した絶対値を渡す。' +
+          '見た目や形を変えたいときは modify_model、ユーザーの今いる場所へ持ってくるときは move_model_to_camera を使う。' +
+          `現在値: ${current}`,
+        parameters: {
+          type: 'object',
+          properties: {
+            model: {
+              type: 'string',
+              enum: models,
+              description: '変更するモデルの名前(.ts は付けない)。',
+            },
+            x: num('水平位置x(m)'),
+            y: num('高さy(m)。0が元の高さ'),
+            z: num('水平位置z(m)'),
+            size: num('大きさの倍率(0より大きい。1が元の大きさ)'),
+            rotate: num('向き(度)。Y軸まわりの回転'),
+          },
+          required: ['model'],
+          additionalProperties: false,
+        },
+      },
+    };
+  },
+  execute(args) {
+    const { model } = args;
+    const available = listModelKeys();
+    if (typeof model !== 'string' || !available.includes(model)) {
+      return { ok: false, error: `unknown model: ${String(model)}`, available };
+    }
+
+    const patch: Partial<ModelPose> = {};
+    for (const field of POSE_FIELDS) {
+      const v = args[field];
+      if (v === undefined || v === null) continue;
+      if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, error: `${field} must be a number` };
+      patch[field] = v;
+    }
+    if (Object.keys(patch).length === 0) {
+      return { ok: false, error: 'specify at least one of x, y, z, size, rotate' };
+    }
+    if (patch.size !== undefined && patch.size <= 0) return { ok: false, error: 'size must be greater than 0' };
+
+    const changed = setModelPose(model, patch);
+    if (!changed) return { ok: false, error: `model not spawned: ${model}`, available };
+    return { ok: true, ...changed };
+  },
+};
+
+const tools: AiTool[] = [
+  moveModelToCamera,
+  openModelConfig,
+  closeModelConfig,
+  modifyModelConfig,
+  makeModels,
+  modifyModel,
+];
 
 /** Groq に渡す tools。呼ぶたびに今あるモデルから作る */
 export function getToolDefinitions(): ChatCompletionTool[] {
@@ -273,7 +366,8 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
     console.error(`[tool:${name}]`, err);
     return JSON.stringify({ ok: false, error: String(err) });
   } finally {
-    // モデルコンフィグは、開くツール以外が実行されたら閉じる(成否は問わない)
-    if (name !== openModelConfig.name) hideModelLabels();
+    // モデルコンフィグは、開くツールと設定を変えるツール以外が実行されたら閉じる(成否は問わない)
+    // (設定を変えたあとも開いたままにして、変わった値をその場で見られるようにする)
+    if (name !== openModelConfig.name && name !== modifyModelConfig.name) hideModelLabels();
   }
 }

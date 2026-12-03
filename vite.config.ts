@@ -111,14 +111,19 @@ function modelsConfigApiPlugin(): Plugin {
               sendJson(res, 400, { error: 'config must be an object' });
               return;
             }
-            const clean: Record<string, { x: number; z: number; rotY: number }> = {};
+            const clean: Record<string, { x: number; z: number; rotY: number; y?: number; scale?: number }> = {};
+            const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
             for (const [key, v] of Object.entries(body as Record<string, unknown>)) {
-              const p = v as { x?: unknown; z?: unknown; rotY?: unknown } | null;
-              if (
-                p &&
-                [p.x, p.z, p.rotY].every((n) => typeof n === 'number' && Number.isFinite(n))
-              ) {
-                clean[key] = { x: p.x as number, z: p.z as number, rotY: p.rotY as number };
+              const p = v as { x?: unknown; z?: unknown; rotY?: unknown; y?: unknown; scale?: unknown } | null;
+              if (p && finite(p.x) && finite(p.z) && finite(p.rotY)) {
+                const entry: { x: number; z: number; rotY: number; y?: number; scale?: number } = {
+                  x: p.x,
+                  z: p.z,
+                  rotY: p.rotY,
+                };
+                if (finite(p.y)) entry.y = p.y;
+                if (finite(p.scale) && p.scale > 0) entry.scale = p.scale;
+                clean[key] = entry;
               }
             }
             await fs.writeFile(file, JSON.stringify(clean, null, 2) + '\n', 'utf8');

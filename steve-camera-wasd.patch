@@ -1,0 +1,113 @@
+diff --git a/src/main.ts b/src/main.ts
+index 5226119..dfca67f 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -164,12 +164,32 @@ setInvalidRecordingHandler(() => {
+   for (const sk of left.length ? left : skeletons) sk.invalidWeight = 1;
+ });
+ 
++// VR中の頭(ワールド座標)の最後の姿勢。VR を抜けたとき、Web のカメラをここに合わせる。
++const lastVrHeadPos = new THREE.Vector3();
++const lastVrHeadQuat = new THREE.Quaternion();
++const _vrScale = new THREE.Vector3();
++const _vrForward = new THREE.Vector3();
++let hasLastVrHead = false;
++// OrbitControls は「target を中心に回る」ので、target をカメラのすぐ前に置いて、その場で見回す操作感にする
++const ORBIT_DISTANCE_AFTER_VR = 0.01;
++
++/** rig を元に戻したあとで呼ぶ(rig が原点にあるので、camera の位置=ワールド位置になる) */
++function restoreWebCameraFromVr() {
++  if (!hasLastVrHead) return;
++  hasLastVrHead = false;
++  _vrForward.set(0, 0, -1).applyQuaternion(lastVrHeadQuat);
++  camera.position.copy(lastVrHeadPos);
++  controls.target.copy(lastVrHeadPos).addScaledVector(_vrForward, ORBIT_DISTANCE_AFTER_VR);
++  controls.update();
++}
++
+ renderer.xr.addEventListener('sessionend', () => {
+   rig.position.set(0, 0, 0); // デスクトップ表示に影響しないよう、VRで動いたぶんを戻す
+   rig.rotation.set(0, 0, 0);
+   locomotion.release();
+   turn.release();
+   releaseLeftPinch();
++  restoreWebCameraFromVr();
+ });
+ 
+ const _a = new THREE.Vector3();
+@@ -404,12 +424,63 @@ window.addEventListener('resize', () => {
+   renderer.setSize(window.innerWidth, window.innerHeight);
+ });
+ 
++// ===== Web(デスクトップ)の WASD 移動 =====
++const WEB_MOVE_SPEED = 3; // m/s
++const MOVE_KEY_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
++const pressedMoveKeys = new Set<string>();
++const _webForward = new THREE.Vector3();
++const _webRight = new THREE.Vector3();
++const _webMove = new THREE.Vector3();
++const _worldUp = new THREE.Vector3(0, 1, 0);
++
++/** 入力欄・テキストエリアに打ち込んでいる間は、WASD で動かさない */
++function isTypingTarget(target: EventTarget | null): boolean {
++  const el = target as HTMLElement | null;
++  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
++}
++
++window.addEventListener('keydown', (e) => {
++  if (!MOVE_KEY_CODES.has(e.code)) return;
++  if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return; // Ctrl+W など
++  pressedMoveKeys.add(e.code);
++});
++window.addEventListener('keyup', (e) => pressedMoveKeys.delete(e.code));
++window.addEventListener('blur', () => pressedMoveKeys.clear()); // 別のウィンドウに移ったとき進み続けないように
++
++/** カメラの向いている水平方向に前後左右へ動かす。カメラと target を一緒に動かすので、向きは変わらない。 */
++function updateWebMove(delta: number) {
++  if (pressedMoveKeys.size === 0) return;
++  const forward = (pressedMoveKeys.has('KeyW') ? 1 : 0) - (pressedMoveKeys.has('KeyS') ? 1 : 0);
++  const right = (pressedMoveKeys.has('KeyD') ? 1 : 0) - (pressedMoveKeys.has('KeyA') ? 1 : 0);
++  if (forward === 0 && right === 0) return;
++
++  // 真上・真下を向いていても進む向きが決まるよう、視線ではなく OrbitControls の水平角を使う
++  const az = controls.getAzimuthalAngle();
++  _webForward.set(-Math.sin(az), 0, -Math.cos(az));
++  _webRight.crossVectors(_webForward, _worldUp);
++
++  _webMove
++    .set(0, 0, 0)
++    .addScaledVector(_webForward, forward)
++    .addScaledVector(_webRight, right)
++    .normalize() // 斜めでも速さが変わらないように
++    .multiplyScalar(WEB_MOVE_SPEED * Math.min(delta, 0.1));
++  camera.position.add(_webMove);
++  controls.target.add(_webMove);
++}
++
+ // WebXR対応のアニメーションループ
+ renderer.setAnimationLoop(() => {
+   timer.update();
+   const delta = timer.getDelta();
+   const elapsed = timer.getElapsed();
+ 
++  // VR 中の頭の姿勢を毎フレーム覚えておく(VR を抜けたあと Web のカメラを同じ場所・向きにするため)
++  if (renderer.xr.isPresenting) {
++    renderer.xr.getCamera().matrixWorld.decompose(lastVrHeadPos, lastVrHeadQuat, _vrScale);
++    hasLastVrHead = true;
++  }
++
+   // rig を動かすのは描画の前に済ませる(手のメッシュと骨の位置をずらさないため)
+   updateRightHandMove(delta);
+ 
+@@ -466,6 +537,9 @@ renderer.setAnimationLoop(() => {
+   applyGhostMaterial();
+   // VRでは頭の動きがカメラになるので、OrbitControls で camera を上書きしない
+   controls.enabled = !renderer.xr.isPresenting;
+-  if (controls.enabled) controls.update();
++  if (controls.enabled) {
++    updateWebMove(delta);
++    controls.update();
++  }
+   renderer.render(scene, camera);
+ });
+\ No newline at end of file
